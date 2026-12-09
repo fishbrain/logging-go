@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
@@ -23,7 +24,8 @@ var (
 	nsqInfoLevel  = nsq.LogLevelInfo.String()
 	nsqWarnLevel  = nsq.LogLevelWarning.String()
 	nsqErrLevel   = nsq.LogLevelError.String()
-	Log           *Logger
+	Log           = newLogger()
+	initOnce      sync.Once
 )
 
 type LoggingConfig struct {
@@ -357,7 +359,7 @@ func (s *sentryHook) Levels() []logrus.Level {
 	}
 }
 
-func newLogger(withSentry bool, config LoggingConfig) *Logger {
+func newLogger() *Logger {
 	log := logrus.New()
 	logrus.ErrorKey = "error.message"
 	log.Formatter = &logrus.JSONFormatter{
@@ -368,13 +370,15 @@ func newLogger(withSentry bool, config LoggingConfig) *Logger {
 			logrus.FieldKeyFile: "logger.name",
 		},
 	}
-	log.Level = getLogrusLogLevel(config.LogLevel)
-
-	if withSentry {
-		log.Hooks.Add(&sentryHook{})
-	}
-
 	return &Logger{log}
+}
+
+// In place, not a new Logger: entries created before Init hold this one.
+func (l *Logger) configure(config LoggingConfig, withSentry bool) {
+	l.SetLevel(getLogrusLogLevel(config.LogLevel))
+	if withSentry {
+		l.AddHook(&sentryHook{})
+	}
 }
 
 func shouldNotify(releaseStages []string, environment string) bool {
@@ -382,7 +386,7 @@ func shouldNotify(releaseStages []string, environment string) bool {
 }
 
 func Init(config LoggingConfig) {
-	if nil == Log {
+	initOnce.Do(func() {
 		withSentry := false
 		if config.SentryDSN != "" && shouldNotify(config.ErrorNotifyReleaseStages, config.Environment) {
 			err := sentry.Init(sentry.ClientOptions{
@@ -397,6 +401,6 @@ func Init(config LoggingConfig) {
 			}
 		}
 
-		Log = newLogger(withSentry, config)
-	}
+		Log.configure(config, withSentry)
+	})
 }

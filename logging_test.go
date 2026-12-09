@@ -262,7 +262,8 @@ func TestShouldNotify(t *testing.T) {
 }
 
 func TestNewWithSentry(t *testing.T) {
-	logger := newLogger(true, LoggingConfig{LogLevel: "INFO"})
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "INFO"}, true)
 	assert.NotNil(t, logger)
 
 	hasSentryHook := false
@@ -277,7 +278,8 @@ func TestNewWithSentry(t *testing.T) {
 }
 
 func TestNewWithoutSentry(t *testing.T) {
-	logger := newLogger(false, LoggingConfig{LogLevel: "INFO"})
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "INFO"}, false)
 	assert.NotNil(t, logger)
 
 	hasSentryHook := false
@@ -403,7 +405,8 @@ func TestNSQLogger(t *testing.T) {
 func logLine(t *testing.T, log func(*Logger)) map[string]any {
 	t.Helper()
 	var buf bytes.Buffer
-	logger := newLogger(false, LoggingConfig{LogLevel: "DEBUG"})
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "DEBUG"}, false)
 	logger.Out = &buf
 	log(logger)
 
@@ -512,7 +515,8 @@ func captureSentryEvents(t *testing.T) *recordingTransport {
 }
 
 func TestSentryHookReportsToSentry(t *testing.T) {
-	logger := newLogger(true, LoggingConfig{LogLevel: "DEBUG"})
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "DEBUG"}, true)
 	logger.Out = io.Discard
 
 	t.Run("errors become events with their fields", func(t *testing.T) {
@@ -538,4 +542,19 @@ func TestSentryHookReportsToSentry(t *testing.T) {
 		logger.Warn("careful")
 		assert.Empty(t, transport.sent())
 	})
+}
+
+func TestEntryCreatedBeforeInitGetsConfiguration(t *testing.T) {
+	var buf bytes.Buffer
+	logger := newLogger()
+	logger.Out = &buf
+	entry := logger.NewEntry()
+
+	logger.configure(LoggingConfig{LogLevel: "DEBUG"}, true)
+	transport := captureSentryEvents(t)
+	entry.Debug("debug after configure")
+	entry.Error("error after configure")
+
+	assert.Contains(t, buf.String(), "debug after configure")
+	assert.Len(t, transport.sent(), 1)
 }
