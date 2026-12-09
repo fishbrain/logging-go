@@ -6,6 +6,7 @@ import (
 	"fmt"
 	stdlog "log"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ type LoggingConfig struct {
 	LogLevel                 string
 	Environment              string
 	AppVersion               string
-	ErrorNotifyReleaseStages []string
+	ErrorNotifyReleaseStages []string // Empty means every environment.
 	SentryDSN                string
 }
 
@@ -377,12 +378,7 @@ func new(withSentry bool, config LoggingConfig) *Logger {
 }
 
 func shouldNotify(releaseStages []string, environment string) bool {
-	for _, stage := range releaseStages {
-		if stage == environment {
-			return true
-		}
-	}
-	return false
+	return len(releaseStages) == 0 || slices.Contains(releaseStages, environment)
 }
 
 func Init(config LoggingConfig) {
