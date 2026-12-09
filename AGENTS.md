@@ -99,7 +99,7 @@ The `LogLevel` config string must be uppercase: `"ERROR"`, `"WARNING"`, `"INFO"`
 - **Log capture**: `logLine` writes through a fresh logger into a buffer and decodes the JSON line, for asserting on output fields; older tests swap `Log.Out` for an `os.Pipe()` and match the captured string
 - **Concurrency test**: `TestConcurrentUseOfEntry` verifies entries are safe for concurrent use across goroutines
 - **Table-driven tests**: `TestGetLogrusLogLevel` uses a table-driven approach with a package-level test data slice
-- **Sentry hook tests**: `TestSentryHookFire`, `TestSentryHookLevels`, `TestNewWithSentry`, and `TestNewWithoutSentry` cover the Sentry hook and its integration into the logger
+- **Sentry hook tests**: `TestSentryHookReportsToSentry` checks that events reach Sentry through a fake transport; `TestSentryHookLevels`, `TestNewWithSentry`, and `TestNewWithoutSentry` cover which levels fire and when the hook is attached
 - **Release-stage gating tests**: `TestShouldNotify` verifies the `shouldNotify` helper used for conditional Sentry activation (an empty list means every environment)
 
 ## Gotchas

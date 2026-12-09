@@ -141,58 +141,6 @@ func TestWithStringFieldIgnoreEmpty(t *testing.T) {
 	})
 }
 
-func TestSentryHookFire(t *testing.T) {
-	hook := &sentryHook{}
-
-	t.Run("fires on error entry with error", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "something went wrong",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("test error"),
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("fires on error entry without error key", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "something went wrong",
-			Data:    logrus.Fields{},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("fires on fatal entry", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.FatalLevel,
-			Message: "fatal problem",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("fatal error"),
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("includes metadata in extra", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "error with metadata",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("test error"),
-				"user_id":       123,
-				"request_id":    "abc-123",
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-}
-
 func TestSentryHookBuildEvent(t *testing.T) {
 	hook := &sentryHook{}
 
@@ -362,34 +310,6 @@ func TestErrorWithStacktrace(t *testing.T) {
 		assert.NotEmpty(t, errSt.stacktrace.Frames)
 	})
 
-	t.Run("sentry hook attaches stacktrace to event", func(t *testing.T) {
-		original := fmt.Errorf("traced error")
-		wrapped := ErrorWithStacktrace(original)
-
-		hook := &sentryHook{}
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "test",
-			Data: logrus.Fields{
-				logrus.ErrorKey: wrapped,
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("sentry hook works without stacktrace", func(t *testing.T) {
-		hook := &sentryHook{}
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "plain error",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("no stack"),
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
 }
 
 func TestErrorf(t *testing.T) {
@@ -423,29 +343,6 @@ func TestErrorWithStacktracePreservesUnwrap(t *testing.T) {
 	wrapped := ErrorWithStacktrace(outer)
 
 	assert.True(t, errors.Is(wrapped, inner))
-}
-
-func TestSentryHookExtractsStacktraceFromWrappedMessage(t *testing.T) {
-	original := fmt.Errorf("deep error")
-	wrapped := ErrorWithStacktrace(original)
-
-	hook := &sentryHook{}
-	entry := &logrus.Entry{
-		Level:   logrus.ErrorLevel,
-		Message: "context message",
-		Data: logrus.Fields{
-			logrus.ErrorKey: wrapped,
-		},
-	}
-
-	err := hook.Fire(entry)
-	assert.NoError(t, err)
-
-	var errSt *errorWithStacktrace
-	wrappedEntry := fmt.Errorf("%s: %w", entry.Message, wrapped)
-	assert.True(t, errors.As(wrappedEntry, &errSt))
-	assert.NotNil(t, errSt.stacktrace)
-	assert.NotEmpty(t, errSt.stacktrace.Frames)
 }
 
 type customError struct{ msg string }
@@ -576,5 +473,69 @@ func TestWithDDTrace(t *testing.T) {
 
 		assert.NotContains(t, line, "dd.trace_id")
 		assert.NotContains(t, line, "dd.span_id")
+	})
+}
+
+type recordingTransport struct {
+	mu     sync.Mutex
+	events []*sentry.Event
+}
+
+func (r *recordingTransport) Configure(sentry.ClientOptions)        {}
+func (r *recordingTransport) Flush(time.Duration) bool              { return true }
+func (r *recordingTransport) FlushWithContext(context.Context) bool { return true }
+func (r *recordingTransport) Close()                                {}
+func (r *recordingTransport) SendEvent(e *sentry.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+}
+
+func (r *recordingTransport) sent() []*sentry.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.events
+}
+
+func captureSentryEvents(t *testing.T) *recordingTransport {
+	t.Helper()
+	transport := &recordingTransport{}
+	client, err := sentry.NewClient(sentry.ClientOptions{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sentry.CurrentHub()
+	previous := hub.Client()
+	hub.BindClient(client)
+	t.Cleanup(func() { hub.BindClient(previous) })
+	return transport
+}
+
+func TestSentryHookReportsToSentry(t *testing.T) {
+	logger := newLogger(true, LoggingConfig{LogLevel: "DEBUG"})
+	logger.Out = io.Discard
+
+	t.Run("errors become events with their fields", func(t *testing.T) {
+		transport := captureSentryEvents(t)
+		logger.WithError(&customError{msg: "boom"}).WithField("user_id", 42).Error("ctx")
+
+		events := transport.sent()
+		if assert.Len(t, events, 1) {
+			assert.Equal(t, "ctx: boom", events[0].Message)
+			assert.Equal(t, "*logging.customError", events[0].Exception[len(events[0].Exception)-1].Type)
+			assert.Equal(t, 42, events[0].Contexts["extra"]["user_id"])
+		}
+	})
+
+	t.Run("panics become events", func(t *testing.T) {
+		transport := captureSentryEvents(t)
+		assert.Panics(t, func() { logger.Panic("unrecoverable") })
+		assert.Len(t, transport.sent(), 1)
+	})
+
+	t.Run("warnings are not reported", func(t *testing.T) {
+		transport := captureSentryEvents(t)
+		logger.Warn("careful")
+		assert.Empty(t, transport.sent())
 	})
 }
