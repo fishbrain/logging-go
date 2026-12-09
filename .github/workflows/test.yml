@@ -25,7 +25,7 @@ jobs:
         run: go test -race -coverprofile="$RUNNER_TEMP/coverage.out" ./...
       - name: Coverage
         run: |
-          awk -v floor=60 'NR>1 {t+=$(NF-1); if ($NF>0) c+=$(NF-1)}
+          awk -v floor=70 'NR>1 {t+=$(NF-1); if ($NF>0) c+=$(NF-1)}
             END {
               pct = 100*c/t
               printf "### Coverage: %.1f%% (floor %d%%)\n", pct, floor
