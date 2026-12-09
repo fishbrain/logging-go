@@ -1,0 +1,48 @@
+name: Lint
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - name: Verify go.mod/go.sum are tidy
+        run: |
+          go mod tidy -diff
+          (cd tools && go mod tidy -diff)
+      - name: Verify module downloads
+        run: go mod verify
+      - name: Check formatting
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "These files are not gofmt-formatted:"
+            echo "$out"
+            exit 1
+          fi
+      - name: Go vet
+        run: go vet ./...
+      - name: Staticcheck
+        run: go tool -modfile=tools/go.mod staticcheck ./...
+      - name: Errcheck
+        run: go tool -modfile=tools/go.mod errcheck -ignoretests ./...
+      - name: Revive
+        run: go tool -modfile=tools/go.mod revive -config revive.toml -set_exit_status ./...

@@ -8,12 +8,16 @@ Shared logging library for Fishbrain's Go services. Single-package Go module (`p
 
 ## Commands
 
-| Task  | Command          |
-|-------|------------------|
-| Build | `go build ./...` |
-| Test  | `go test ./...`  |
+| Task        | Command                                                                   |
+|-------------|---------------------------------------------------------------------------|
+| Build       | `go build ./...`                                                          |
+| Test        | `go test -race ./...`                                                     |
+| Vet         | `go vet ./...`                                                            |
+| Staticcheck | `go tool -modfile=tools/go.mod staticcheck ./...`                         |
+| Errcheck    | `go tool -modfile=tools/go.mod errcheck -ignoretests ./...`               |
+| Revive      | `go tool -modfile=tools/go.mod revive -config revive.toml -set_exit_status ./...` |
 
-There is no linter, formatter, or Makefile configured. CI (`go.yml`) runs `go build -v .` only — no test step in CI.
+CI runs on pushes to `main` and on pull requests: `lint.yml` checks that both modules are tidy, then runs gofmt, vet, staticcheck, errcheck and revive; `test.yml` runs the race-enabled tests and fails below the coverage floor set in the workflow.
 
 ## Project Structure
 
@@ -21,9 +25,12 @@ There is no linter, formatter, or Makefile configured. CI (`go.yml`) runs `go bu
 logging.go        # All library code — types, logger init, entry helpers, Sentry hook
 logging_test.go   # All tests
 go.mod / go.sum   # Module definition: `go` is the minimum for consumers, `toolchain` the version we build with
+tools/go.mod      # Separate module pinning lint tools, kept out of consumers' module graph
+staticcheck.conf  # All checks on
+revive.toml       # Default rules; `exported` off until the API is trimmed for v2
 ```
 
-This is a **single-file library** — everything lives in `logging.go` and `logging_test.go`. No subdirectories, no `cmd/`, no `internal/`.
+This is a **single-file library** — everything lives in `logging.go` and `logging_test.go`. No `cmd/`, no `internal/`.
 
 ## Architecture & Key Types
 
@@ -97,7 +104,7 @@ The `LogLevel` config string must be uppercase: `"ERROR"`, `"WARNING"`, `"INFO"`
 
 ## Gotchas
 
-1. **No CI test step**: The GitHub Actions workflow builds but does not run tests. Running `go test ./...` locally is essential before pushing.
+1. **Lint tools live in their own module**: never add them to the root `go.mod`; run them with `go tool -modfile=tools/go.mod`.
 2. **Singleton guard is not sync.Once**: `Init` uses `if nil == Log` — safe for single-goroutine init, but not for concurrent callers. In practice this is fine since `Init` is called once at service startup.
 3. **`logrus.ErrorKey` is mutated globally**: `newLogger()` sets `logrus.ErrorKey = "error.message"` as a side effect — this affects all logrus loggers in the process, not just this one.
 4. **Reversed nil check style**: The codebase uses Yoda conditions (`nil == Log`) in the `Init` function.

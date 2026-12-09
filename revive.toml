@@ -1,0 +1,6 @@
+enableDefaultRules = true
+
+# Most exported identifiers lack doc comments and LoggingConfig stutters.
+# Re-enable once the public API is trimmed down for v2.
+[rule.exported]
+Disabled = true
