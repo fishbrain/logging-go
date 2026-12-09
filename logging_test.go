@@ -1,14 +1,21 @@
 package logging
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/mocktracer"
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
 	"github.com/getsentry/sentry-go"
 	"github.com/nsqio/go-nsq"
 	"github.com/sirupsen/logrus"
@@ -494,4 +501,80 @@ func TestNSQLogger(t *testing.T) {
 	Log.Level = logrus.PanicLevel
 	_, level = Log.NSQLogger()
 	assert.EqualValues(t, level, nsq.LogLevelError)
+}
+
+func logLine(t *testing.T, log func(*Logger)) map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	logger := newLogger(false, LoggingConfig{LogLevel: "DEBUG"})
+	logger.Out = &buf
+	log(logger)
+
+	dec := json.NewDecoder(&buf)
+	dec.UseNumber() // float64 would round 64-bit trace IDs
+	var line map[string]any
+	if err := dec.Decode(&line); err != nil {
+		t.Fatalf("decoding log line %q: %s", buf.String(), err)
+	}
+	return line
+}
+
+func keys(m map[string]any) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	return ks
+}
+
+func TestJSONOutput(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.WithError(errors.New("boom")).WithField("custom", "value").Error("failed")
+	})
+
+	assert.ElementsMatch(t, []string{"time", "level", "message", "error.message", "custom"}, keys(line))
+	assert.Equal(t, "error", line["level"])
+	assert.Equal(t, "failed", line["message"])
+	assert.Equal(t, "boom", line["error.message"])
+	assert.Equal(t, "value", line["custom"])
+	_, err := time.Parse(time.RFC3339Nano, line["time"].(string))
+	assert.NoError(t, err)
+}
+
+func TestEntryWithError(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.NewEntry().WithError(errors.New("boom")).Warn("failed")
+	})
+	assert.Equal(t, "boom", line["error.message"])
+}
+
+func TestWithDuration(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.NewEntry().WithDuration(1500 * time.Millisecond).Info("done")
+	})
+	assert.Equal(t, json.Number("1500000000"), line["duration"])
+}
+
+func TestWithDDTrace(t *testing.T) {
+	t.Run("adds trace and span IDs from the context's span", func(t *testing.T) {
+		mt := mocktracer.Start()
+		defer mt.Stop()
+		root, ctx := tracer.StartSpanFromContext(context.Background(), "root")
+		defer root.Finish()
+		// A root span's ID is its trace ID; a child's differs.
+		child, ctx := tracer.StartSpanFromContext(ctx, "child")
+		defer child.Finish()
+
+		line := logLine(t, func(l *Logger) { l.WithDDTrace(ctx).Info("traced") })
+
+		assert.Equal(t, json.Number(strconv.FormatUint(child.Context().TraceIDLower(), 10)), line["dd.trace_id"])
+		assert.Equal(t, json.Number(strconv.FormatUint(child.Context().SpanID(), 10)), line["dd.span_id"])
+	})
+
+	t.Run("adds nothing without a span", func(t *testing.T) {
+		line := logLine(t, func(l *Logger) { l.WithDDTrace(context.Background()).Info("untraced") })
+
+		assert.NotContains(t, line, "dd.trace_id")
+		assert.NotContains(t, line, "dd.span_id")
+	})
 }
