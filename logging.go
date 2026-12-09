@@ -1,3 +1,4 @@
+// Package logging is the logrus setup shared by Fishbrain's Go services.
 package logging
 
 import (
@@ -79,8 +80,7 @@ type Entry struct {
 // standard logrus logger.
 type NSQLogger struct{ *Entry }
 
-// NewNSQLogrusLogger returns a new NSQLogger with the provided log level mapped
-// to nsq.LogLevel for easily plugging into nsq.SetLogger.
+// NSQLogger returns the arguments for nsq.SetLogger, at this logger's level.
 func (l *Logger) NSQLogger() (NSQLogger, nsq.LogLevel) {
 	return NSQLogger{l.NewEntry().WithField("component", "nsq")}, l.getNSQLogLevel()
 }
@@ -357,7 +357,7 @@ func (s *sentryHook) Levels() []logrus.Level {
 	}
 }
 
-func new(withSentry bool, config LoggingConfig) *Logger {
+func newLogger(withSentry bool, config LoggingConfig) *Logger {
 	log := logrus.New()
 	logrus.ErrorKey = "error.message"
 	log.Formatter = &logrus.JSONFormatter{
@@ -397,6 +397,6 @@ func Init(config LoggingConfig) {
 			}
 		}
 
-		Log = new(withSentry, config)
+		Log = newLogger(withSentry, config)
 	}
 }
