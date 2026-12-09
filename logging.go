@@ -315,7 +315,7 @@ func (s *sentryHook) Fire(entry *logrus.Entry) error {
 	sentry.CaptureEvent(s.buildEvent(entry))
 
 	if entry.Level == logrus.FatalLevel || entry.Level == logrus.PanicLevel {
-		sentry.Flush(2 * time.Second)
+		sentry.Flush(shutdownFlushTimeout)
 	}
 	return nil
 }
@@ -339,8 +339,9 @@ func errorClass(err error) string {
 	return reflect.TypeOf(err).String()
 }
 
-// Flush blocks up to timeout waiting for queued Sentry events to be delivered.
-// Call at service shutdown so the last events aren't lost when the process exits.
+const shutdownFlushTimeout = 2 * time.Second
+
+// Flush waits up to timeout for queued Sentry events to be sent.
 func Flush(timeout time.Duration) bool {
 	return sentry.Flush(timeout)
 }
@@ -383,7 +384,10 @@ func shouldNotify(releaseStages []string, environment string) bool {
 	return len(releaseStages) == 0 || slices.Contains(releaseStages, environment)
 }
 
-func Init(config LoggingConfig) {
+// Init configures Log on its first call; later calls only return the flush.
+// Call flush before the process exits so the last Sentry events are sent.
+// A deferred call in main is skipped by os.Exit and by an unhandled SIGTERM.
+func Init(config LoggingConfig) (flush func()) {
 	initOnce.Do(func() {
 		withSentry := false
 		if config.SentryDSN != "" && shouldNotify(config.ErrorNotifyReleaseStages, config.Environment) {
@@ -401,4 +405,5 @@ func Init(config LoggingConfig) {
 
 		Log.configure(config, withSentry)
 	})
+	return func() { Flush(shutdownFlushTimeout) }
 }

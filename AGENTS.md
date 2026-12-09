@@ -51,6 +51,7 @@ This is a **single-file library** — everything lives in `logging.go` and `logg
 Init(config) →
   1. sentry.Init(...)             — sets up Sentry client (if SentryDSN is set and environment matches ErrorNotifyReleaseStages)
   2. Log.configure(config, withSentry) — sets the level and attaches the Sentry hook, in place
+  3. returns flush — services call it before exiting so queued Sentry events are sent
 ```
 
 ## Key Dependencies

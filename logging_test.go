@@ -489,14 +489,22 @@ func TestWithDDTrace(t *testing.T) {
 }
 
 type recordingTransport struct {
-	mu     sync.Mutex
-	events []*sentry.Event
+	mu      sync.Mutex
+	events  []*sentry.Event
+	flushes int
 }
 
-func (r *recordingTransport) Configure(sentry.ClientOptions)        {}
-func (r *recordingTransport) Flush(time.Duration) bool              { return true }
-func (r *recordingTransport) FlushWithContext(context.Context) bool { return true }
-func (r *recordingTransport) Close()                                {}
+func (r *recordingTransport) Configure(sentry.ClientOptions) {}
+func (r *recordingTransport) Flush(time.Duration) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flushes++
+	return true
+}
+func (r *recordingTransport) FlushWithContext(context.Context) bool {
+	return r.Flush(0)
+}
+func (r *recordingTransport) Close() {}
 func (r *recordingTransport) SendEvent(e *sentry.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -566,4 +574,14 @@ func TestEntryCreatedBeforeInitGetsConfiguration(t *testing.T) {
 
 	assert.Contains(t, buf.String(), "debug after configure")
 	assert.Len(t, transport.sent(), 1)
+}
+
+func TestInitReturnsSentryFlush(t *testing.T) {
+	transport := captureSentryEvents(t)
+	flush := Init(LoggingConfig{})
+	flush()
+
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	assert.Equal(t, 1, transport.flushes)
 }
