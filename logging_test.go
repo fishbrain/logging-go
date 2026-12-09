@@ -43,29 +43,38 @@ func (f mockLogFile) getLogFileContent(t *testing.T) string {
 	return string(out)
 }
 
-var testGetLogrusLogLevelData = []struct {
-	in  string
-	out logrus.Level
-}{
-	{"", logrus.InfoLevel},
-	{"ashtashtnn212rn2h1h12hxxz", logrus.InfoLevel},
-	{"ERROR", logrus.ErrorLevel},
-	{"WARNING", logrus.WarnLevel},
-	{"INFO", logrus.InfoLevel},
-	{"DEBUG", logrus.DebugLevel},
-}
-
 func TestMain(m *testing.M) {
 	Init(LoggingConfig{})
 	os.Exit(m.Run())
 }
 
-func TestGetLogrusLogLevel(t *testing.T) {
-	for _, test := range testGetLogrusLogLevelData {
-		if getLogrusLogLevel(test.in) != test.out {
-			t.Errorf("failed to get default log level of [%s]", test.in)
-		}
+func TestParseLogLevel(t *testing.T) {
+	tests := []struct {
+		in    string
+		level logrus.Level
+		ok    bool
+	}{
+		{"", logrus.InfoLevel, true},
+		{"ERROR", logrus.ErrorLevel, true},
+		{"WARNING", logrus.WarnLevel, true},
+		{"warn", logrus.WarnLevel, true},
+		{"Info", logrus.InfoLevel, true},
+		{"debug", logrus.DebugLevel, true},
+		{"verbose", logrus.InfoLevel, false},
 	}
+	for _, test := range tests {
+		level, ok := parseLogLevel(test.in)
+		assert.Equal(t, test.level, level, "level for %q", test.in)
+		assert.Equal(t, test.ok, ok, "ok for %q", test.in)
+	}
+}
+
+func TestConfigureWarnsOnUnknownLogLevel(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.configure(LoggingConfig{LogLevel: "verbose"}, false)
+	})
+	assert.Equal(t, "warning", line["level"])
+	assert.Equal(t, "verbose", line["log_level"])
 }
 
 func TestNew(t *testing.T) {

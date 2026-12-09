@@ -86,7 +86,7 @@ Logrus is configured with `JSONFormatter` and custom field mapping:
 
 ### Log levels
 
-The `LogLevel` config string must be uppercase: `"ERROR"`, `"WARNING"`, `"INFO"`, `"DEBUG"`. Unknown values default to `InfoLevel`.
+The `LogLevel` config string is parsed case-insensitively by `logrus.ParseLevel` (`debug`, `info`, `warn`/`warning`, `error`, ...). Unset means INFO; any other unrecognized value also falls back to INFO and logs a warning naming it.
 
 ### NSQ log bridging
 
@@ -98,7 +98,7 @@ The `LogLevel` config string must be uppercase: `"ERROR"`, `"WARNING"`, `"INFO"`
 - **Setup**: `TestMain` initializes the global `Log` singleton via `Init(LoggingConfig{})`
 - **Log capture**: `logLine` writes through a fresh logger into a buffer and decodes the JSON line, for asserting on output fields; older tests swap `Log.Out` for an `os.Pipe()` and match the captured string
 - **Concurrency test**: `TestConcurrentUseOfEntry` verifies entries are safe for concurrent use across goroutines
-- **Table-driven tests**: `TestGetLogrusLogLevel` uses a table-driven approach with a package-level test data slice
+- **Table-driven tests**: `TestParseLogLevel`
 - **Sentry hook tests**: `TestSentryHookReportsToSentry` checks that events reach Sentry through a fake transport; `TestSentryHookLevels`, `TestNewWithSentry`, and `TestNewWithoutSentry` cover which levels fire and when the hook is attached
 - **Release-stage gating tests**: `TestShouldNotify` verifies the `shouldNotify` helper used for conditional Sentry activation (an empty list means every environment)
 

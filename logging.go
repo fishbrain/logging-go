@@ -248,21 +248,15 @@ func Errorf(format string, a ...interface{}) error {
 	}
 }
 
-func getLogrusLogLevel(level string) logrus.Level {
-	lookup := map[string]logrus.Level{
-		"ERROR":   logrus.ErrorLevel,
-		"WARNING": logrus.WarnLevel,
-		"INFO":    logrus.InfoLevel,
-		"DEBUG":   logrus.DebugLevel,
+func parseLogLevel(level string) (logrus.Level, bool) {
+	if level == "" {
+		return logrus.InfoLevel, true
 	}
-
-	loglevel, ok := lookup[level]
-
-	if !ok {
-		loglevel = logrus.InfoLevel
+	parsed, err := logrus.ParseLevel(level)
+	if err != nil {
+		return logrus.InfoLevel, false
 	}
-
-	return loglevel
+	return parsed, true
 }
 
 func (s *sentryHook) buildEvent(entry *logrus.Entry) *sentry.Event {
@@ -375,7 +369,11 @@ func newLogger() *Logger {
 
 // In place, not a new Logger: entries created before Init hold this one.
 func (l *Logger) configure(config LoggingConfig, withSentry bool) {
-	l.SetLevel(getLogrusLogLevel(config.LogLevel))
+	level, ok := parseLogLevel(config.LogLevel)
+	l.SetLevel(level)
+	if !ok {
+		l.WithField("log_level", config.LogLevel).Warn("Unknown log level, logging at INFO")
+	}
 	if withSentry {
 		l.AddHook(&sentryHook{})
 	}
