@@ -1,0 +1,36 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test -race -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+      - name: Coverage
+        run: |
+          awk -v floor=60 'NR>1 {t+=$(NF-1); if ($NF>0) c+=$(NF-1)}
+            END {
+              pct = 100*c/t
+              printf "### Coverage: %.1f%% (floor %d%%)\n", pct, floor
+              if (pct < floor) {
+                printf "::error::Coverage %.1f%% is below the %d%% floor\n", pct, floor > "/dev/stderr"
+                exit 1
+              }
+            }' "$RUNNER_TEMP/coverage.out" >> "$GITHUB_STEP_SUMMARY"

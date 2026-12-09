@@ -4,10 +4,14 @@ Shared logging functionality for our Go services.
 
 ## Developing
 
-To test:
+To test and lint, as CI does:
 
 ```sh
-go test
+go test -race ./...
+go vet ./...
+go tool -modfile=tools/go.mod staticcheck ./...
+go tool -modfile=tools/go.mod errcheck -ignoretests ./...
+go tool -modfile=tools/go.mod revive -config revive.toml -set_exit_status ./...
 ```
 
 ## Releasing

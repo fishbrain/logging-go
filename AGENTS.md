@@ -8,23 +8,29 @@ Shared logging library for Fishbrain's Go services. Single-package Go module (`p
 
 ## Commands
 
-| Task  | Command          |
-|-------|------------------|
-| Build | `go build ./...` |
-| Test  | `go test ./...`  |
+| Task        | Command                                                                   |
+|-------------|---------------------------------------------------------------------------|
+| Build       | `go build ./...`                                                          |
+| Test        | `go test -race ./...`                                                     |
+| Vet         | `go vet ./...`                                                            |
+| Staticcheck | `go tool -modfile=tools/go.mod staticcheck ./...`                         |
+| Errcheck    | `go tool -modfile=tools/go.mod errcheck -ignoretests ./...`               |
+| Revive      | `go tool -modfile=tools/go.mod revive -config revive.toml -set_exit_status ./...` |
 
-There is no linter, formatter, or Makefile configured. CI (`go.yml`) runs `go build -v .` only — no test step in CI.
+CI runs on pushes to `main` and on pull requests: `lint.yml` checks that both modules are tidy, then runs gofmt, vet, staticcheck, errcheck and revive; `test.yml` runs the race-enabled tests and fails below the coverage floor set in the workflow.
 
 ## Project Structure
 
 ```
 logging.go        # All library code — types, logger init, entry helpers, Sentry hook
 logging_test.go   # All tests
-go.mod / go.sum   # Module definition (Go 1.24+, toolchain 1.26)
-.tool-versions    # asdf version pinning (go 1.26.0)
+go.mod / go.sum   # Module definition: `go` is the minimum for consumers, `toolchain` the version we build with
+tools/go.mod      # Separate module pinning lint tools, kept out of consumers' module graph
+staticcheck.conf  # All checks on
+revive.toml       # Default rules; `exported` off until the API is trimmed for v2
 ```
 
-This is a **single-file library** — everything lives in `logging.go` and `logging_test.go`. No subdirectories, no `cmd/`, no `internal/`.
+This is a **single-file library** — everything lives in `logging.go` and `logging_test.go`. No `cmd/`, no `internal/`.
 
 ## Architecture & Key Types
 
@@ -94,16 +100,15 @@ The `LogLevel` config string must be uppercase: `"ERROR"`, `"WARNING"`, `"INFO"`
 - **Concurrency test**: `TestConcurrentUseOfEntry` verifies entries are safe for concurrent use across goroutines
 - **Table-driven tests**: `TestGetLogrusLogLevel` uses a table-driven approach with a package-level test data slice
 - **Sentry hook tests**: `TestSentryHookFire`, `TestSentryHookLevels`, `TestNewWithSentry`, and `TestNewWithoutSentry` cover the Sentry hook and its integration into the logger
-- **Release-stage gating tests**: `TestShouldNotify` verifies the `shouldNotify` helper used for conditional Sentry activation
+- **Release-stage gating tests**: `TestShouldNotify` verifies the `shouldNotify` helper used for conditional Sentry activation (an empty list means every environment)
 
 ## Gotchas
 
-1. **No CI test step**: The GitHub Actions workflow builds but does not run tests. Running `go test ./...` locally is essential before pushing.
+1. **Lint tools live in their own module**: never add them to the root `go.mod`; run them with `go tool -modfile=tools/go.mod`.
 2. **Singleton guard is not sync.Once**: `Init` uses `if nil == Log` — safe for single-goroutine init, but not for concurrent callers. In practice this is fine since `Init` is called once at service startup.
-3. **`ioutil.ReadAll` in tests**: Tests use the deprecated `io/ioutil` package. New code should use `io.ReadAll` instead.
-4. **`logrus.ErrorKey` is mutated globally**: `new()` sets `logrus.ErrorKey = "error.message"` as a side effect — this affects all logrus loggers in the process, not just this one.
-5. **Reversed nil check style**: The codebase uses Yoda conditions (`nil == Log`) in the `Init` function.
-6. **Sentry is conditional**: Sentry is only initialized when `SentryDSN` is non-empty and the current `Environment` is in `ErrorNotifyReleaseStages`. If `sentry.Init` fails, it logs to stderr and proceeds without the Sentry hook.
+3. **`logrus.ErrorKey` is mutated globally**: `newLogger()` sets `logrus.ErrorKey = "error.message"` as a side effect — this affects all logrus loggers in the process, not just this one.
+4. **Reversed nil check style**: The codebase uses Yoda conditions (`nil == Log`) in the `Init` function.
+5. **Sentry is conditional**: Sentry is only initialized when `SentryDSN` is non-empty and the current `Environment` is in `ErrorNotifyReleaseStages` (or that list is empty). If `sentry.Init` fails, it logs to stderr and proceeds without the Sentry hook.
 
 ## Releasing
 

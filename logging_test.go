@@ -3,7 +3,7 @@ package logging
 import (
 	"errors"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -30,7 +30,7 @@ func newMockLogFile(t *testing.T) mockLogFile {
 func (f mockLogFile) getLogFileContent(t *testing.T) string {
 	err := f.in.Close()
 	assert.NoError(t, err)
-	out, err := ioutil.ReadAll(f.out)
+	out, err := io.ReadAll(f.out)
 	assert.NoError(t, err)
 
 	return string(out)
@@ -307,7 +307,7 @@ func TestShouldNotify(t *testing.T) {
 }
 
 func TestNewWithSentry(t *testing.T) {
-	logger := new(true, LoggingConfig{LogLevel: "INFO"})
+	logger := newLogger(true, LoggingConfig{LogLevel: "INFO"})
 	assert.NotNil(t, logger)
 
 	hasSentryHook := false
@@ -322,7 +322,7 @@ func TestNewWithSentry(t *testing.T) {
 }
 
 func TestNewWithoutSentry(t *testing.T) {
-	logger := new(false, LoggingConfig{LogLevel: "INFO"})
+	logger := newLogger(false, LoggingConfig{LogLevel: "INFO"})
 	assert.NotNil(t, logger)
 
 	hasSentryHook := false
