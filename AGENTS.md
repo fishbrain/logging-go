@@ -20,8 +20,7 @@ There is no linter, formatter, or Makefile configured. CI (`go.yml`) runs `go bu
 ```
 logging.go        # All library code — types, logger init, entry helpers, Sentry hook
 logging_test.go   # All tests
-go.mod / go.sum   # Module definition (Go 1.24+, toolchain 1.26)
-.tool-versions    # asdf version pinning (go 1.26.0)
+go.mod / go.sum   # Module definition: `go` is the minimum for consumers, `toolchain` the version we build with
 ```
 
 This is a **single-file library** — everything lives in `logging.go` and `logging_test.go`. No subdirectories, no `cmd/`, no `internal/`.
