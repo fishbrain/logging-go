@@ -104,6 +104,8 @@ Records at error and above go to Sentry through `sentryHandler`, which builds ev
 
 For the `Entry` helpers services use, there are slog attrs with the same key and value type, named without `With`: `User`, `Duration`, `HTTPMethod`, `HTTPResponseCode`, `Channel`, `Relation`, `NSQMessageID`, plus `Err` for `WithError`. Add one only when a service needs it, with a case in `TestSlogMatchesLogrus`.
 
+slog has no Fatal or Panic, so `logging.Fatal(ctx, msg, args...)` and `logging.Panic(ctx, msg, args...)` log at the custom levels through the slog default (Sentry event and flush included), then call `os.Exit(1)` or `panic(msg)`. logrus panics with the entry, not the message. Tests swap the package-level `exit`.
+
 Setting the slog default also routes the standard `log` package through it, at INFO.
 
 ### NSQ log bridging

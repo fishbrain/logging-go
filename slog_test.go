@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -308,4 +309,51 @@ func TestSlogAddsDatadogTraceFromContext(t *testing.T) {
 
 	untraced := slogLine(t, "INFO", func(l *slog.Logger) { l.InfoContext(context.Background(), "untraced") })
 	assert.NotContains(t, untraced, "dd.trace_id")
+}
+
+func useSlogDefault(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	logger := newLogger()
+	logger.Out = &buf
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logger.slogHandler(true)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &buf
+}
+
+func TestFatal(t *testing.T) {
+	buf := useSlogDefault(t)
+	transport := captureSentryEvents(t)
+	var code int
+	exit = func(c int) { code = c }
+	t.Cleanup(func() { exit = os.Exit })
+
+	Fatal(context.Background(), "unrecoverable", "key", "value")
+
+	assert.Equal(t, 1, code)
+	assert.Contains(t, buf.String(), `"level":"fatal"`)
+	assert.Contains(t, buf.String(), `"key":"value"`)
+	if assert.Len(t, transport.sent(), 1) {
+		assert.Equal(t, sentry.LevelFatal, transport.sent()[0].Level)
+	}
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	assert.Equal(t, 1, transport.flushes)
+}
+
+func TestPanic(t *testing.T) {
+	buf := useSlogDefault(t)
+	transport := captureSentryEvents(t)
+
+	assert.PanicsWithValue(t, "unrecoverable", func() {
+		Panic(context.Background(), "unrecoverable", "key", "value")
+	})
+
+	assert.Contains(t, buf.String(), `"level":"panic"`)
+	assert.Contains(t, buf.String(), `"key":"value"`)
+	assert.Len(t, transport.sent(), 1)
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	assert.Equal(t, 1, transport.flushes)
 }

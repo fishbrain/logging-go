@@ -3,6 +3,7 @@ package logging
 import (
 	"context"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,22 @@ const (
 func Err(err error) slog.Attr {
 	return slog.Any(errorKey, err)
 }
+
+// Fatal logs through the slog default, then exits with status 1 like logrus's
+// Fatal, so deferred calls do not run. With Sentry on, the event is flushed first.
+func Fatal(ctx context.Context, msg string, args ...any) {
+	slog.Default().Log(ctx, levelFatal, msg, args...)
+	exit(1)
+}
+
+// Panic logs through the slog default, then panics with msg. logrus panics
+// with the log entry instead.
+func Panic(ctx context.Context, msg string, args ...any) {
+	slog.Default().Log(ctx, levelPanic, msg, args...)
+	panic(msg)
+}
+
+var exit = os.Exit
 
 // slog attrs with the keys and value types of the matching Entry helpers.
 
