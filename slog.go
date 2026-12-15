@@ -4,9 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	slogtrace "github.com/DataDog/dd-trace-go/contrib/log/slog/v2"
 	"github.com/getsentry/sentry-go"
+	nsq "github.com/nsqio/go-nsq"
 	"github.com/sirupsen/logrus"
 )
 
@@ -19,6 +23,43 @@ const (
 // Err attaches err under the key WithError uses, which Sentry reports as the error.
 func Err(err error) slog.Attr {
 	return slog.Any(errorKey, err)
+}
+
+// slog attrs with the keys and value types of the matching Entry helpers.
+
+func User(id uint64) slog.Attr {
+	return slog.Uint64("usr.id", id)
+}
+
+func Duration(d time.Duration) slog.Attr {
+	return slog.Int64("duration", d.Nanoseconds())
+}
+
+func HTTPMethod(method string) slog.Attr {
+	return slog.String("http.method", method)
+}
+
+func HTTPResponseCode(code int) slog.Attr {
+	return slog.String("http.status_code", strconv.Itoa(code))
+}
+
+func Channel(channel string) slog.Attr {
+	return slog.String("channel", channel)
+}
+
+func Relation(relation string) slog.Attr {
+	return nonBlank("relation", relation)
+}
+
+func NSQMessageID(id nsq.MessageID) slog.Attr {
+	return nonBlank("nsq_message_id", string(id[:]))
+}
+
+func nonBlank(key, value string) slog.Attr {
+	if strings.TrimSpace(value) == "" {
+		return slog.Attr{}
+	}
+	return slog.String(key, value)
 }
 
 func (l *Logger) slogHandler(withSentry bool) slog.Handler {

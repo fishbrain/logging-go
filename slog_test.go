@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/dd-trace-go/v2/ddtrace/mocktracer"
 	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
 	"github.com/getsentry/sentry-go"
+	"github.com/nsqio/go-nsq"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -84,6 +85,24 @@ func TestSlogMatchesLogrus(t *testing.T) {
 			"error",
 			func(l *Logger) { l.WithError(errors.New("boom")).Error("failed") },
 			func(l *slog.Logger) { l.Error("failed", Err(errors.New("boom"))) },
+		},
+		{
+			"field helpers",
+			func(l *Logger) {
+				l.NewEntry().WithUser(1<<63 + 1).WithDuration(1500 * time.Millisecond).WithHTTPMethod("GET").
+					WithHTTPResponseCode(404).WithChannel("fcm").WithRelation("follow").
+					WithNSQMessageID(nsq.MessageID{'a', 'b'}).Info("m")
+			},
+			func(l *slog.Logger) {
+				l.Info("m", User(1<<63+1), Duration(1500*time.Millisecond), HTTPMethod("GET"),
+					HTTPResponseCode(404), Channel("fcm"), Relation("follow"),
+					NSQMessageID(nsq.MessageID{'a', 'b'}))
+			},
+		},
+		{
+			"relation left out when blank",
+			func(l *Logger) { l.NewEntry().WithRelation(" ").Info("m") },
+			func(l *slog.Logger) { l.Info("m", Relation(" ")) },
 		},
 		{
 			"uint64 above float64 precision",

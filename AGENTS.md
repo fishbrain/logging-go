@@ -102,6 +102,8 @@ Records at error and above go to Sentry through `sentryHandler`, which builds ev
 
 `*Context` calls get `dd.trace_id` and `dd.span_id` from the context's span through Datadog's own wrapper (`contrib/log/slog`). Unlike `WithDDTrace`, it writes them as strings, and the trace ID as the full 128-bit hex ID unless `DD_TRACE_128_BIT_TRACEID_LOGGING_ENABLED=false`; Datadog links both formats to the trace.
 
+For the `Entry` helpers services use, there are slog attrs with the same key and value type, named without `With`: `User`, `Duration`, `HTTPMethod`, `HTTPResponseCode`, `Channel`, `Relation`, `NSQMessageID`, plus `Err` for `WithError`. Add one only when a service needs it, with a case in `TestSlogMatchesLogrus`.
+
 Setting the slog default also routes the standard `log` package through it, at INFO.
 
 ### NSQ log bridging
