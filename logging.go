@@ -341,6 +341,8 @@ func errorClass(err error) string {
 
 const shutdownFlushTimeout = 2 * time.Second
 
+const errorKey = "error.message"
+
 // Flush waits up to timeout for queued Sentry events to be sent.
 func Flush(timeout time.Duration) bool {
 	return sentry.Flush(timeout)
@@ -356,7 +358,7 @@ func (s *sentryHook) Levels() []logrus.Level {
 
 func newLogger() *Logger {
 	log := logrus.New()
-	logrus.ErrorKey = "error.message"
+	logrus.ErrorKey = errorKey
 	log.Formatter = &logrus.JSONFormatter{
 		TimestampFormat: time.RFC3339Nano,
 		FieldMap: logrus.FieldMap{
@@ -405,7 +407,7 @@ func Init(config LoggingConfig) (flush func()) {
 		}
 
 		Log.configure(config, withSentry)
-		slog.SetDefault(slog.New(Log.slogHandler()))
+		slog.SetDefault(slog.New(Log.slogHandler(withSentry)))
 	})
 	return func() { Flush(shutdownFlushTimeout) }
 }

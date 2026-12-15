@@ -46,6 +46,7 @@ A single package: no `cmd/`, no `internal/`.
 - **`Entry`** — wraps `*logrus.Entry`. Provides domain-specific field helpers (`WithUser`, `WithEvent`, `WithChannel`, `WithDuration`, etc.) that return `*Entry` for chaining.
 - **`NSQLogger`** — adaptor that implements `Output(int, string) error` so it can be passed to `nsq.SetLogger`.
 - **`sentryHook`** — logrus hook that fires on Error/Fatal/Panic levels, forwarding to Sentry with metadata and extra fields.
+- **`sentryHandler`** — slog handler wrapper that does the same for slog records at error and above.
 
 ### Initialization flow
 
@@ -95,6 +96,8 @@ The `LogLevel` config string is parsed case-insensitively by `logrus.ParseLevel`
 ### slog
 
 The slog handler matches the logrus output: `message` instead of `msg`, logrus level names (`warning`, plus `trace`, `fatal` and `panic` through custom levels), RFC3339Nano time, and a `fields.` prefix on attrs named `time`, `level` or `message`. Its level is read from `Log` on every record. `TestSlogMatchesLogrus` logs the same thing through both and compares the decoded JSON; extend it when adding to either side.
+
+Records at error and above go to Sentry through `sentryHandler`, which builds events with the same `newSentryEvent` as the logrus hook, so issues group the same whichever API logged them. Attach errors with `logging.Err(err)`: only an error under the `error.message` key becomes the event's exception; anything else is an extra. `TestSlogReportsToSentryLikeLogrus` compares the events. sentry-go's own `sentryslog` package is no help here: since v0.48 it only sends Sentry Logs, never issues.
 
 Setting the slog default also routes the standard `log` package through it, at INFO.
 

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -18,7 +21,7 @@ func slogLine(t *testing.T, logLevel string, log func(*slog.Logger)) map[string]
 	logger := newLogger()
 	logger.configure(LoggingConfig{LogLevel: logLevel}, false)
 	logger.Out = &buf
-	log(slog.New(logger.slogHandler()))
+	log(slog.New(logger.slogHandler(false)))
 
 	if buf.Len() == 0 {
 		return nil
@@ -63,7 +66,7 @@ func TestSlogMatchesLogrus(t *testing.T) {
 			func(l *slog.Logger) { l.Warn("careful") },
 		},
 		{
-			"error",
+			"error level",
 			func(l *Logger) { l.Error("failed") },
 			func(l *slog.Logger) { l.Error("failed") },
 		},
@@ -73,6 +76,11 @@ func TestSlogMatchesLogrus(t *testing.T) {
 				l.WithField("level", "high").WithField("message", "m").WithField("time", "t").Info("x")
 			},
 			func(l *slog.Logger) { l.Info("x", "level", "high", "message", "m", "time", "t") },
+		},
+		{
+			"error",
+			func(l *Logger) { l.WithError(errors.New("boom")).Error("failed") },
+			func(l *slog.Logger) { l.Error("failed", Err(errors.New("boom"))) },
 		},
 		{
 			"uint64 above float64 precision",
@@ -117,7 +125,7 @@ func TestSlogTimeHasNanoseconds(t *testing.T) {
 	logger.Out = &buf
 	at := time.Date(2026, 1, 5, 9, 30, 0, 123456789, time.UTC)
 
-	err := logger.slogHandler().Handle(context.Background(), slog.NewRecord(at, slog.LevelInfo, "msg", 0))
+	err := logger.slogHandler(false).Handle(context.Background(), slog.NewRecord(at, slog.LevelInfo, "msg", 0))
 	assert.NoError(t, err)
 	assert.Contains(t, buf.String(), `"time":"2026-01-05T09:30:00.123456789Z"`)
 }
@@ -125,4 +133,132 @@ func TestSlogTimeHasNanoseconds(t *testing.T) {
 func TestSlogLeavesGroupedAttrsAlone(t *testing.T) {
 	line := slogLine(t, "INFO", func(l *slog.Logger) { l.WithGroup("req").Info("x", "message", "m") })
 	assert.Equal(t, map[string]any{"message": "m"}, line["req"])
+}
+
+func sentryEvents(t *testing.T, log func()) []*sentry.Event {
+	t.Helper()
+	transport := captureSentryEvents(t)
+	log()
+	return transport.sent()
+}
+
+// The parts of an event that decide how Sentry groups and shows it.
+func eventSummary(t *testing.T, e *sentry.Event) map[string]any {
+	t.Helper()
+	extra, err := json.Marshal(e.Contexts["extra"])
+	assert.NoError(t, err)
+	last := e.Exception[len(e.Exception)-1]
+	return map[string]any{
+		"message":    e.Message,
+		"level":      e.Level,
+		"exceptions": len(e.Exception),
+		"type":       last.Type,
+		"value":      last.Value,
+		"extra":      string(extra),
+	}
+}
+
+func TestSlogReportsToSentryLikeLogrus(t *testing.T) {
+	logrusLogger := newLogger()
+	logrusLogger.configure(LoggingConfig{}, true)
+	logrusLogger.Out = io.Discard
+	slogLogger := slog.New(logrusLogger.slogHandler(true))
+
+	withStacktrace := Errorf("created here")
+	cases := []struct {
+		name   string
+		logrus func(*Logger)
+		slog   func(*slog.Logger)
+	}{
+		{
+			"error with fields",
+			func(l *Logger) { l.WithError(&customError{msg: "boom"}).WithField("user_id", 42).Error("ctx") },
+			func(l *slog.Logger) { l.Error("ctx", Err(&customError{msg: "boom"}), "user_id", 42) },
+		},
+		{
+			"message only",
+			func(l *Logger) { l.Error("failed") },
+			func(l *slog.Logger) { l.Error("failed") },
+		},
+		{
+			"error with a stacktrace",
+			func(l *Logger) { l.WithError(withStacktrace).Error("") },
+			func(l *slog.Logger) { l.Error("", Err(withStacktrace)) },
+		},
+		{
+			"attrs from With and groups",
+			func(l *Logger) { l.WithField("a", 1).WithField("g.b", 2).WithField("g.c", 3).Error("m") },
+			func(l *slog.Logger) { l.With("a", 1).WithGroup("g").With("b", 2).Error("m", "c", 3) },
+		},
+		{
+			"inline groups, empty attrs and LogValuers",
+			func(l *Logger) { l.WithField("g.b", 2).WithField("v", "resolved").Error("m") },
+			func(l *slog.Logger) { l.Error("m", slog.Group("g", "b", 2), slog.Attr{}, "v", resolvesTo{"resolved"}) },
+		},
+		{
+			"an error under another key is a field",
+			func(l *Logger) { l.WithField("cause", errors.New("x")).Error("m") },
+			func(l *slog.Logger) { l.Error("m", "cause", errors.New("x")) },
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			want := sentryEvents(t, func() { c.logrus(logrusLogger) })
+			got := sentryEvents(t, func() { c.slog(slogLogger) })
+			if assert.Len(t, got, 1) && assert.Len(t, want, 1) {
+				assert.Equal(t, eventSummary(t, want[0]), eventSummary(t, got[0]))
+			}
+		})
+	}
+
+	t.Run("keeps the stacktrace from where the error was created", func(t *testing.T) {
+		want := sentryEvents(t, func() { logrusLogger.WithError(withStacktrace).Error("") })
+		got := sentryEvents(t, func() { slogLogger.Error("", Err(withStacktrace)) })
+		last := func(e *sentry.Event) *sentry.Stacktrace { return e.Exception[len(e.Exception)-1].Stacktrace }
+		assert.Equal(t, last(want[0]), last(got[0]))
+	})
+
+	t.Run("warnings are not reported", func(t *testing.T) {
+		assert.Empty(t, sentryEvents(t, func() { slogLogger.Warn("careful") }))
+	})
+}
+
+// A struct, so it marshals to {} if left unresolved.
+type resolvesTo struct{ s string }
+
+func (r resolvesTo) LogValue() slog.Value { return slog.StringValue(r.s) }
+
+func TestSentryHandlerIgnoresEmptyGroup(t *testing.T) {
+	var h slog.Handler = &sentryHandler{Handler: slog.DiscardHandler}
+	assert.Same(t, h, h.WithGroup(""))
+}
+
+func TestSlogFatalAndPanicLevelsFlushSentry(t *testing.T) {
+	logger := newLogger()
+	logger.Out = io.Discard
+	slogLogger := slog.New(logger.slogHandler(true))
+
+	for level, want := range map[slog.Level]struct {
+		sentryLevel sentry.Level
+		flushes     int
+	}{
+		slog.LevelError: {sentry.LevelError, 0},
+		levelFatal:      {sentry.LevelFatal, 1},
+		levelPanic:      {sentry.LevelError, 1},
+	} {
+		transport := captureSentryEvents(t)
+		slogLogger.Log(context.Background(), level, "m")
+		if assert.Len(t, transport.sent(), 1) {
+			assert.Equal(t, want.sentryLevel, transport.sent()[0].Level, level)
+		}
+		transport.mu.Lock()
+		assert.Equal(t, want.flushes, transport.flushes, level)
+		transport.mu.Unlock()
+	}
+}
+
+func TestSlogWithoutSentryReportsNothing(t *testing.T) {
+	assert.Empty(t, sentryEvents(t, func() {
+		slogLine(t, "INFO", func(l *slog.Logger) { l.Error("m") })
+	}))
 }
