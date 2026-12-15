@@ -2,7 +2,7 @@
 
 ## Overview
 
-Shared logging library for Fishbrain's Go services. Single-package Go module (`package logging`) that wraps [logrus](https://github.com/sirupsen/logrus) with Sentry error reporting, Datadog trace correlation, and NSQ log-level bridging.
+Shared logging library for Fishbrain's Go services. Single-package Go module (`package logging`) that wraps [logrus](https://github.com/sirupsen/logrus) with Sentry error reporting, Datadog trace correlation, and NSQ log-level bridging. It also sets up `log/slog` to write the same JSON, so services can move from logrus to slog call by call.
 
 **Module path**: `github.com/fishbrain/logging-go`
 
@@ -22,15 +22,17 @@ CI runs on pushes to `main` and on pull requests: `lint.yml` checks that both mo
 ## Project Structure
 
 ```
-logging.go        # All library code — types, logger init, entry helpers, Sentry hook
-logging_test.go   # All tests
+logging.go        # logrus setup — types, logger init, entry helpers, Sentry hook
+logging_test.go   # logrus tests
+slog.go           # slog handler writing the same JSON as logrus
+slog_test.go      # slog tests, including side-by-side comparisons with logrus
 go.mod / go.sum   # Module definition: `go` is the minimum for consumers, `toolchain` the version we build with
 tools/go.mod      # Separate module pinning lint tools, kept out of consumers' module graph
 staticcheck.conf  # All checks on
 revive.toml       # Default rules; `exported` off until the API is trimmed for v2
 ```
 
-This is a **single-file library** — everything lives in `logging.go` and `logging_test.go`. No `cmd/`, no `internal/`.
+A single package: no `cmd/`, no `internal/`.
 
 ## Architecture & Key Types
 
@@ -51,7 +53,8 @@ This is a **single-file library** — everything lives in `logging.go` and `logg
 Init(config) →
   1. sentry.Init(...)             — sets up Sentry client (if SentryDSN is set and environment matches ErrorNotifyReleaseStages)
   2. Log.configure(config, withSentry) — sets the level and attaches the Sentry hook, in place
-  3. returns flush — services call it before exiting so queued Sentry events are sent
+  3. slog.SetDefault(...)          — slog writes the same JSON to the same output, following Log's level
+  4. returns flush — services call it before exiting so queued Sentry events are sent
 ```
 
 ## Key Dependencies
@@ -88,6 +91,12 @@ Logrus is configured with `JSONFormatter` and custom field mapping:
 ### Log levels
 
 The `LogLevel` config string is parsed case-insensitively by `logrus.ParseLevel` (`debug`, `info`, `warn`/`warning`, `error`, ...). Unset means INFO; any other unrecognized value also falls back to INFO and logs a warning naming it.
+
+### slog
+
+The slog handler matches the logrus output: `message` instead of `msg`, logrus level names (`warning`, plus `trace`, `fatal` and `panic` through custom levels), RFC3339Nano time, and a `fields.` prefix on attrs named `time`, `level` or `message`. Its level is read from `Log` on every record. `TestSlogMatchesLogrus` logs the same thing through both and compares the decoded JSON; extend it when adding to either side.
+
+Setting the slog default also routes the standard `log` package through it, at INFO.
 
 ### NSQ log bridging
 

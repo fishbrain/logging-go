@@ -1,4 +1,4 @@
-// Package logging is the logrus setup shared by Fishbrain's Go services.
+// Package logging is the logrus and slog setup shared by Fishbrain's Go services.
 package logging
 
 import (
@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	stdlog "log"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -383,7 +384,8 @@ func shouldNotify(releaseStages []string, environment string) bool {
 	return len(releaseStages) == 0 || slices.Contains(releaseStages, environment)
 }
 
-// Init configures Log on its first call; later calls only return the flush.
+// Init configures Log and the slog default on its first call; later calls
+// only return the flush.
 // Call flush before the process exits so the last Sentry events are sent.
 // A deferred call in main is skipped by os.Exit and by an unhandled SIGTERM.
 func Init(config LoggingConfig) (flush func()) {
@@ -403,6 +405,7 @@ func Init(config LoggingConfig) (flush func()) {
 		}
 
 		Log.configure(config, withSentry)
+		slog.SetDefault(slog.New(Log.slogHandler()))
 	})
 	return func() { Flush(shutdownFlushTimeout) }
 }
