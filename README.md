@@ -2,6 +2,25 @@
 
 Shared logging functionality for our Go services.
 
+## Usage
+
+```go
+flush := logging.Init(logging.LoggingConfig{
+	LogLevel:    "INFO",
+	Environment: "production",
+	AppVersion:  version,
+	SentryDSN:   dsn,
+})
+defer flush() // runs when main returns, not on os.Exit or an unhandled SIGTERM
+
+// logrus, as before
+logging.Log.WithDDTrace(ctx).WithUser(id).WithError(err).Error("could not send")
+
+// slog, same JSON and Sentry events; trace IDs come from ctx
+slog.ErrorContext(ctx, "could not send", logging.User(id), logging.Err(err))
+logging.Fatal(ctx, "could not connect", logging.Err(err))
+```
+
 ## Developing
 
 To test and lint, as CI does:
