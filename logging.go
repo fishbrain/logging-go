@@ -260,26 +260,32 @@ func parseLogLevel(level string) (logrus.Level, bool) {
 }
 
 func (s *sentryHook) buildEvent(entry *logrus.Entry) *sentry.Event {
-	var notifyErr error
-	var origErr error
-	switch err := entry.Data[logrus.ErrorKey].(type) {
-	case error:
-		origErr = err
-		if entry.Message != "" {
-			notifyErr = fmt.Errorf("%s: %w", entry.Message, err)
-		} else {
-			notifyErr = err
+	err, _ := entry.Data[logrus.ErrorKey].(error)
+	level := sentry.LevelError
+	if entry.Level == logrus.FatalLevel {
+		level = sentry.LevelFatal
+	}
+	extra := make(map[string]any, len(entry.Data))
+	for key, val := range entry.Data {
+		if key != logrus.ErrorKey {
+			extra[key] = val
 		}
-	default:
-		notifyErr = fmt.Errorf("%s", entry.Message)
+	}
+	return newSentryEvent(entry.Message, err, level, extra)
+}
+
+func newSentryEvent(message string, err error, level sentry.Level, extra map[string]any) *sentry.Event {
+	notifyErr, origErr := err, err
+	switch {
+	case err == nil:
+		notifyErr = errors.New(message)
 		origErr = notifyErr
+	case message != "":
+		notifyErr = fmt.Errorf("%s: %w", message, err)
 	}
 
 	event := sentry.NewEvent()
-	event.Level = sentry.LevelError
-	if entry.Level == logrus.FatalLevel {
-		event.Level = sentry.LevelFatal
-	}
+	event.Level = level
 	event.Message = notifyErr.Error()
 
 	// SetException walks the error chain, calls ExtractStacktrace on each
@@ -289,24 +295,17 @@ func (s *sentryHook) buildEvent(entry *logrus.Entry) *sentry.Event {
 	if len(event.Exception) > 0 {
 		outermost := &event.Exception[len(event.Exception)-1]
 		// Group on the underlying error type, not the fmt.Errorf wrapper
-		// the hook itself introduced above.
+		// introduced above.
 		outermost.Type = errorClass(origErr)
 		// Prefer a stacktrace captured at the error's creation site over
-		// the fallback captured here inside the hook.
-		var errSt *errorWithStacktrace
-		if errors.As(notifyErr, &errSt) && errSt.stacktrace != nil {
+		// the fallback captured here.
+		if errSt, ok := errors.AsType[*errorWithStacktrace](notifyErr); ok && errSt.stacktrace != nil {
 			outermost.Stacktrace = errSt.stacktrace
 		}
 	}
 
-	extra := make(sentry.Context)
-	for key, val := range entry.Data {
-		if key != logrus.ErrorKey {
-			extra[key] = val
-		}
-	}
 	if len(extra) > 0 {
-		event.Contexts["extra"] = extra
+		event.Contexts["extra"] = sentry.Context(extra)
 	}
 	return event
 }
