@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"slices"
 
+	slogtrace "github.com/DataDog/dd-trace-go/contrib/log/slog/v2"
 	"github.com/getsentry/sentry-go"
 	"github.com/sirupsen/logrus"
 )
@@ -20,7 +21,6 @@ func Err(err error) slog.Attr {
 	return slog.Any(errorKey, err)
 }
 
-// slogHandler writes the same JSON lines as l, at l's current level.
 func (l *Logger) slogHandler(withSentry bool) slog.Handler {
 	var h slog.Handler = slog.NewJSONHandler(l.Out, &slog.HandlerOptions{
 		Level:       logrusLeveler{l.Logger},
@@ -29,7 +29,7 @@ func (l *Logger) slogHandler(withSentry bool) slog.Handler {
 	if withSentry {
 		h = &sentryHandler{Handler: h}
 	}
-	return h
+	return slogtrace.WrapHandler(h)
 }
 
 type logrusLeveler struct{ *logrus.Logger }

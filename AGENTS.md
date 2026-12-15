@@ -64,6 +64,7 @@ Init(config) →
 |---|---|
 | `github.com/sirupsen/logrus` | Structured logging (JSON formatter) |
 | `github.com/DataDog/dd-trace-go/v2` | Datadog APM trace/span ID injection |
+| `github.com/DataDog/dd-trace-go/contrib/log/slog/v2` | Datadog trace/span IDs on slog records |
 | `github.com/getsentry/sentry-go` | Error reporting to Sentry |
 | `github.com/nsqio/go-nsq` | NSQ message queue log-level bridging |
 | `github.com/stretchr/testify` | Test assertions |
@@ -98,6 +99,8 @@ The `LogLevel` config string is parsed case-insensitively by `logrus.ParseLevel`
 The slog handler matches the logrus output: `message` instead of `msg`, logrus level names (`warning`, plus `trace`, `fatal` and `panic` through custom levels), RFC3339Nano time, and a `fields.` prefix on attrs named `time`, `level` or `message`. Its level is read from `Log` on every record. `TestSlogMatchesLogrus` logs the same thing through both and compares the decoded JSON; extend it when adding to either side.
 
 Records at error and above go to Sentry through `sentryHandler`, which builds events with the same `newSentryEvent` as the logrus hook, so issues group the same whichever API logged them. Attach errors with `logging.Err(err)`: only an error under the `error.message` key becomes the event's exception; anything else is an extra. `TestSlogReportsToSentryLikeLogrus` compares the events. sentry-go's own `sentryslog` package is no help here: since v0.48 it only sends Sentry Logs, never issues.
+
+`*Context` calls get `dd.trace_id` and `dd.span_id` from the context's span through Datadog's own wrapper (`contrib/log/slog`). Unlike `WithDDTrace`, it writes them as strings, and the trace ID as the full 128-bit hex ID unless `DD_TRACE_128_BIT_TRACEID_LOGGING_ENABLED=false`; Datadog links both formats to the trace.
 
 Setting the slog default also routes the standard `log` package through it, at INFO.
 

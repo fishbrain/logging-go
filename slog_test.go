@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/mocktracer"
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
 	"github.com/getsentry/sentry-go"
 	"github.com/stretchr/testify/assert"
 )
@@ -261,4 +264,29 @@ func TestSlogWithoutSentryReportsNothing(t *testing.T) {
 	assert.Empty(t, sentryEvents(t, func() {
 		slogLine(t, "INFO", func(l *slog.Logger) { l.Error("m") })
 	}))
+}
+
+func TestSlogAddsDatadogTraceFromContext(t *testing.T) {
+	mt := mocktracer.Start()
+	defer mt.Stop()
+	root := tracer.StartSpan("root")
+	defer root.Finish()
+	span := root.StartChild("child")
+	defer span.Finish()
+	ctx := tracer.ContextWithSpan(context.Background(), span)
+
+	line := slogLine(t, "INFO", func(l *slog.Logger) { l.InfoContext(ctx, "traced") })
+	assert.Equal(t, span.Context().TraceID(), line["dd.trace_id"])
+	assert.Equal(t, strconv.FormatUint(span.Context().SpanID(), 10), line["dd.span_id"])
+
+	// logrus writes the trace ID's lower 64 bits as a number, slog all 128 in hex.
+	logrusLine := logLine(t, func(l *Logger) { l.WithDDTrace(ctx).Info("traced") })
+	hexID := line["dd.trace_id"].(string)
+	lower, err := strconv.ParseUint(hexID[len(hexID)-16:], 16, 64)
+	assert.NoError(t, err)
+	assert.Equal(t, json.Number(strconv.FormatUint(lower, 10)), logrusLine["dd.trace_id"])
+	assert.Equal(t, json.Number(line["dd.span_id"].(string)), logrusLine["dd.span_id"])
+
+	untraced := slogLine(t, "INFO", func(l *slog.Logger) { l.InfoContext(context.Background(), "untraced") })
+	assert.NotContains(t, untraced, "dd.trace_id")
 }
