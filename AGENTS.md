@@ -36,7 +36,7 @@ This is a **single-file library** — everything lives in `logging.go` and `logg
 
 ### Global singleton
 
-`Init(LoggingConfig)` initializes the package-level `Log *Logger` variable. It is guarded by a nil check (not a `sync.Once`), so it only runs once. `TestMain` calls `Init(LoggingConfig{})` to set up the singleton before tests run.
+`Log` is a working JSON logger at INFO from package load, without Sentry. `Init(LoggingConfig)` configures that same logger in place (level, Sentry hook) under a `sync.Once`, so entries created before `Init` pick up the configuration and later `Init` calls are ignored. `TestMain` calls `Init(LoggingConfig{})` before tests run.
 
 ### Type hierarchy
 
@@ -50,7 +50,8 @@ This is a **single-file library** — everything lives in `logging.go` and `logg
 ```
 Init(config) →
   1. sentry.Init(...)             — sets up Sentry client (if SentryDSN is set and environment matches ErrorNotifyReleaseStages)
-  2. Log = new(withSentry, config) — creates Logger with optionally Sentry hook attached
+  2. Log.configure(config, withSentry) — sets the level and attaches the Sentry hook, in place
+  3. returns flush — services call it before exiting so queued Sentry events are sent
 ```
 
 ## Key Dependencies
@@ -86,7 +87,7 @@ Logrus is configured with `JSONFormatter` and custom field mapping:
 
 ### Log levels
 
-The `LogLevel` config string must be uppercase: `"ERROR"`, `"WARNING"`, `"INFO"`, `"DEBUG"`. Unknown values default to `InfoLevel`.
+The `LogLevel` config string is parsed case-insensitively by `logrus.ParseLevel` (`debug`, `info`, `warn`/`warning`, `error`, ...). Unset means INFO; any other unrecognized value also falls back to INFO and logs a warning naming it.
 
 ### NSQ log bridging
 
@@ -96,19 +97,18 @@ The `LogLevel` config string must be uppercase: `"ERROR"`, `"WARNING"`, `"INFO"`
 
 - **Framework**: stdlib `testing` + `testify/assert`
 - **Setup**: `TestMain` initializes the global `Log` singleton via `Init(LoggingConfig{})`
-- **Log capture**: Tests use `os.Pipe()` to capture log output by swapping `Log.Out`, then assert on the captured string content
+- **Log capture**: `logLine` writes through a fresh logger into a buffer and decodes the JSON line, for asserting on output fields; older tests swap `Log.Out` for an `os.Pipe()` and match the captured string
 - **Concurrency test**: `TestConcurrentUseOfEntry` verifies entries are safe for concurrent use across goroutines
-- **Table-driven tests**: `TestGetLogrusLogLevel` uses a table-driven approach with a package-level test data slice
-- **Sentry hook tests**: `TestSentryHookFire`, `TestSentryHookLevels`, `TestNewWithSentry`, and `TestNewWithoutSentry` cover the Sentry hook and its integration into the logger
+- **Table-driven tests**: `TestParseLogLevel`
+- **Sentry hook tests**: `TestSentryHookReportsToSentry` checks that events reach Sentry through a fake transport; `TestSentryHookLevels`, `TestNewWithSentry`, and `TestNewWithoutSentry` cover which levels fire and when the hook is attached
 - **Release-stage gating tests**: `TestShouldNotify` verifies the `shouldNotify` helper used for conditional Sentry activation (an empty list means every environment)
 
 ## Gotchas
 
 1. **Lint tools live in their own module**: never add them to the root `go.mod`; run them with `go tool -modfile=tools/go.mod`.
-2. **Singleton guard is not sync.Once**: `Init` uses `if nil == Log` — safe for single-goroutine init, but not for concurrent callers. In practice this is fine since `Init` is called once at service startup.
-3. **`logrus.ErrorKey` is mutated globally**: `newLogger()` sets `logrus.ErrorKey = "error.message"` as a side effect — this affects all logrus loggers in the process, not just this one.
-4. **Reversed nil check style**: The codebase uses Yoda conditions (`nil == Log`) in the `Init` function.
-5. **Sentry is conditional**: Sentry is only initialized when `SentryDSN` is non-empty and the current `Environment` is in `ErrorNotifyReleaseStages` (or that list is empty). If `sentry.Init` fails, it logs to stderr and proceeds without the Sentry hook.
+2. **Configure `Log`, never replace it**: entries already created hold the underlying logrus logger, so a new `Logger` would leave them unconfigured.
+3. **`logrus.ErrorKey` is mutated globally**: `newLogger()` sets `logrus.ErrorKey = "error.message"` when the package loads — this affects all logrus loggers in the process, not just this one.
+4. **Sentry is conditional**: Sentry is only initialized when `SentryDSN` is non-empty and the current `Environment` is in `ErrorNotifyReleaseStages` (or that list is empty). If `sentry.Init` fails, it logs to stderr and proceeds without the Sentry hook.
 
 ## Releasing
 

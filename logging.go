@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
@@ -23,7 +24,8 @@ var (
 	nsqInfoLevel  = nsq.LogLevelInfo.String()
 	nsqWarnLevel  = nsq.LogLevelWarning.String()
 	nsqErrLevel   = nsq.LogLevelError.String()
-	Log           *Logger
+	Log           = newLogger()
+	initOnce      sync.Once
 )
 
 type LoggingConfig struct {
@@ -246,21 +248,15 @@ func Errorf(format string, a ...interface{}) error {
 	}
 }
 
-func getLogrusLogLevel(level string) logrus.Level {
-	lookup := map[string]logrus.Level{
-		"ERROR":   logrus.ErrorLevel,
-		"WARNING": logrus.WarnLevel,
-		"INFO":    logrus.InfoLevel,
-		"DEBUG":   logrus.DebugLevel,
+func parseLogLevel(level string) (logrus.Level, bool) {
+	if level == "" {
+		return logrus.InfoLevel, true
 	}
-
-	loglevel, ok := lookup[level]
-
-	if !ok {
-		loglevel = logrus.InfoLevel
+	parsed, err := logrus.ParseLevel(level)
+	if err != nil {
+		return logrus.InfoLevel, false
 	}
-
-	return loglevel
+	return parsed, true
 }
 
 func (s *sentryHook) buildEvent(entry *logrus.Entry) *sentry.Event {
@@ -319,7 +315,7 @@ func (s *sentryHook) Fire(entry *logrus.Entry) error {
 	sentry.CaptureEvent(s.buildEvent(entry))
 
 	if entry.Level == logrus.FatalLevel || entry.Level == logrus.PanicLevel {
-		sentry.Flush(2 * time.Second)
+		sentry.Flush(shutdownFlushTimeout)
 	}
 	return nil
 }
@@ -343,8 +339,9 @@ func errorClass(err error) string {
 	return reflect.TypeOf(err).String()
 }
 
-// Flush blocks up to timeout waiting for queued Sentry events to be delivered.
-// Call at service shutdown so the last events aren't lost when the process exits.
+const shutdownFlushTimeout = 2 * time.Second
+
+// Flush waits up to timeout for queued Sentry events to be sent.
 func Flush(timeout time.Duration) bool {
 	return sentry.Flush(timeout)
 }
@@ -357,7 +354,7 @@ func (s *sentryHook) Levels() []logrus.Level {
 	}
 }
 
-func newLogger(withSentry bool, config LoggingConfig) *Logger {
+func newLogger() *Logger {
 	log := logrus.New()
 	logrus.ErrorKey = "error.message"
 	log.Formatter = &logrus.JSONFormatter{
@@ -368,21 +365,30 @@ func newLogger(withSentry bool, config LoggingConfig) *Logger {
 			logrus.FieldKeyFile: "logger.name",
 		},
 	}
-	log.Level = getLogrusLogLevel(config.LogLevel)
-
-	if withSentry {
-		log.Hooks.Add(&sentryHook{})
-	}
-
 	return &Logger{log}
+}
+
+// In place, not a new Logger: entries created before Init hold this one.
+func (l *Logger) configure(config LoggingConfig, withSentry bool) {
+	level, ok := parseLogLevel(config.LogLevel)
+	l.SetLevel(level)
+	if !ok {
+		l.WithField("log_level", config.LogLevel).Warn("Unknown log level, logging at INFO")
+	}
+	if withSentry {
+		l.AddHook(&sentryHook{})
+	}
 }
 
 func shouldNotify(releaseStages []string, environment string) bool {
 	return len(releaseStages) == 0 || slices.Contains(releaseStages, environment)
 }
 
-func Init(config LoggingConfig) {
-	if nil == Log {
+// Init configures Log on its first call; later calls only return the flush.
+// Call flush before the process exits so the last Sentry events are sent.
+// A deferred call in main is skipped by os.Exit and by an unhandled SIGTERM.
+func Init(config LoggingConfig) (flush func()) {
+	initOnce.Do(func() {
 		withSentry := false
 		if config.SentryDSN != "" && shouldNotify(config.ErrorNotifyReleaseStages, config.Environment) {
 			err := sentry.Init(sentry.ClientOptions{
@@ -397,6 +403,7 @@ func Init(config LoggingConfig) {
 			}
 		}
 
-		Log = newLogger(withSentry, config)
-	}
+		Log.configure(config, withSentry)
+	})
+	return func() { Flush(shutdownFlushTimeout) }
 }

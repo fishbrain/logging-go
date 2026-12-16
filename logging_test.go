@@ -1,14 +1,21 @@
 package logging
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/mocktracer"
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
 	"github.com/getsentry/sentry-go"
 	"github.com/nsqio/go-nsq"
 	"github.com/sirupsen/logrus"
@@ -36,29 +43,38 @@ func (f mockLogFile) getLogFileContent(t *testing.T) string {
 	return string(out)
 }
 
-var testGetLogrusLogLevelData = []struct {
-	in  string
-	out logrus.Level
-}{
-	{"", logrus.InfoLevel},
-	{"ashtashtnn212rn2h1h12hxxz", logrus.InfoLevel},
-	{"ERROR", logrus.ErrorLevel},
-	{"WARNING", logrus.WarnLevel},
-	{"INFO", logrus.InfoLevel},
-	{"DEBUG", logrus.DebugLevel},
-}
-
 func TestMain(m *testing.M) {
 	Init(LoggingConfig{})
 	os.Exit(m.Run())
 }
 
-func TestGetLogrusLogLevel(t *testing.T) {
-	for _, test := range testGetLogrusLogLevelData {
-		if getLogrusLogLevel(test.in) != test.out {
-			t.Errorf("failed to get default log level of [%s]", test.in)
-		}
+func TestParseLogLevel(t *testing.T) {
+	tests := []struct {
+		in    string
+		level logrus.Level
+		ok    bool
+	}{
+		{"", logrus.InfoLevel, true},
+		{"ERROR", logrus.ErrorLevel, true},
+		{"WARNING", logrus.WarnLevel, true},
+		{"warn", logrus.WarnLevel, true},
+		{"Info", logrus.InfoLevel, true},
+		{"debug", logrus.DebugLevel, true},
+		{"verbose", logrus.InfoLevel, false},
 	}
+	for _, test := range tests {
+		level, ok := parseLogLevel(test.in)
+		assert.Equal(t, test.level, level, "level for %q", test.in)
+		assert.Equal(t, test.ok, ok, "ok for %q", test.in)
+	}
+}
+
+func TestConfigureWarnsOnUnknownLogLevel(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.configure(LoggingConfig{LogLevel: "verbose"}, false)
+	})
+	assert.Equal(t, "warning", line["level"])
+	assert.Equal(t, "verbose", line["log_level"])
 }
 
 func TestNew(t *testing.T) {
@@ -131,58 +147,6 @@ func TestWithStringFieldIgnoreEmpty(t *testing.T) {
 		Log.NewEntry().WithStringFieldIgnoreEmpty("nsq", "asdf").Info("crap")
 		logFileContent := logFile.getLogFileContent(t)
 		assert.Contains(t, logFileContent, "nsq", "nsq should be in the log since value is non empty")
-	})
-}
-
-func TestSentryHookFire(t *testing.T) {
-	hook := &sentryHook{}
-
-	t.Run("fires on error entry with error", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "something went wrong",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("test error"),
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("fires on error entry without error key", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "something went wrong",
-			Data:    logrus.Fields{},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("fires on fatal entry", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.FatalLevel,
-			Message: "fatal problem",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("fatal error"),
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("includes metadata in extra", func(t *testing.T) {
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "error with metadata",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("test error"),
-				"user_id":       123,
-				"request_id":    "abc-123",
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
 	})
 }
 
@@ -307,7 +271,8 @@ func TestShouldNotify(t *testing.T) {
 }
 
 func TestNewWithSentry(t *testing.T) {
-	logger := newLogger(true, LoggingConfig{LogLevel: "INFO"})
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "INFO"}, true)
 	assert.NotNil(t, logger)
 
 	hasSentryHook := false
@@ -322,7 +287,8 @@ func TestNewWithSentry(t *testing.T) {
 }
 
 func TestNewWithoutSentry(t *testing.T) {
-	logger := newLogger(false, LoggingConfig{LogLevel: "INFO"})
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "INFO"}, false)
 	assert.NotNil(t, logger)
 
 	hasSentryHook := false
@@ -355,34 +321,6 @@ func TestErrorWithStacktrace(t *testing.T) {
 		assert.NotEmpty(t, errSt.stacktrace.Frames)
 	})
 
-	t.Run("sentry hook attaches stacktrace to event", func(t *testing.T) {
-		original := fmt.Errorf("traced error")
-		wrapped := ErrorWithStacktrace(original)
-
-		hook := &sentryHook{}
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "test",
-			Data: logrus.Fields{
-				logrus.ErrorKey: wrapped,
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
-
-	t.Run("sentry hook works without stacktrace", func(t *testing.T) {
-		hook := &sentryHook{}
-		entry := &logrus.Entry{
-			Level:   logrus.ErrorLevel,
-			Message: "plain error",
-			Data: logrus.Fields{
-				logrus.ErrorKey: fmt.Errorf("no stack"),
-			},
-		}
-		err := hook.Fire(entry)
-		assert.NoError(t, err)
-	})
 }
 
 func TestErrorf(t *testing.T) {
@@ -416,29 +354,6 @@ func TestErrorWithStacktracePreservesUnwrap(t *testing.T) {
 	wrapped := ErrorWithStacktrace(outer)
 
 	assert.True(t, errors.Is(wrapped, inner))
-}
-
-func TestSentryHookExtractsStacktraceFromWrappedMessage(t *testing.T) {
-	original := fmt.Errorf("deep error")
-	wrapped := ErrorWithStacktrace(original)
-
-	hook := &sentryHook{}
-	entry := &logrus.Entry{
-		Level:   logrus.ErrorLevel,
-		Message: "context message",
-		Data: logrus.Fields{
-			logrus.ErrorKey: wrapped,
-		},
-	}
-
-	err := hook.Fire(entry)
-	assert.NoError(t, err)
-
-	var errSt *errorWithStacktrace
-	wrappedEntry := fmt.Errorf("%s: %w", entry.Message, wrapped)
-	assert.True(t, errors.As(wrappedEntry, &errSt))
-	assert.NotNil(t, errSt.stacktrace)
-	assert.NotEmpty(t, errSt.stacktrace.Frames)
 }
 
 type customError struct{ msg string }
@@ -494,4 +409,179 @@ func TestNSQLogger(t *testing.T) {
 	Log.Level = logrus.PanicLevel
 	_, level = Log.NSQLogger()
 	assert.EqualValues(t, level, nsq.LogLevelError)
+}
+
+func logLine(t *testing.T, log func(*Logger)) map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "DEBUG"}, false)
+	logger.Out = &buf
+	log(logger)
+
+	dec := json.NewDecoder(&buf)
+	dec.UseNumber() // float64 would round 64-bit trace IDs
+	var line map[string]any
+	if err := dec.Decode(&line); err != nil {
+		t.Fatalf("decoding log line %q: %s", buf.String(), err)
+	}
+	return line
+}
+
+func keys(m map[string]any) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	return ks
+}
+
+func TestJSONOutput(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.WithError(errors.New("boom")).WithField("custom", "value").Error("failed")
+	})
+
+	assert.ElementsMatch(t, []string{"time", "level", "message", "error.message", "custom"}, keys(line))
+	assert.Equal(t, "error", line["level"])
+	assert.Equal(t, "failed", line["message"])
+	assert.Equal(t, "boom", line["error.message"])
+	assert.Equal(t, "value", line["custom"])
+	_, err := time.Parse(time.RFC3339Nano, line["time"].(string))
+	assert.NoError(t, err)
+}
+
+func TestEntryWithError(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.NewEntry().WithError(errors.New("boom")).Warn("failed")
+	})
+	assert.Equal(t, "boom", line["error.message"])
+}
+
+func TestWithDuration(t *testing.T) {
+	line := logLine(t, func(l *Logger) {
+		l.NewEntry().WithDuration(1500 * time.Millisecond).Info("done")
+	})
+	assert.Equal(t, json.Number("1500000000"), line["duration"])
+}
+
+func TestWithDDTrace(t *testing.T) {
+	t.Run("adds trace and span IDs from the context's span", func(t *testing.T) {
+		mt := mocktracer.Start()
+		defer mt.Stop()
+		root, ctx := tracer.StartSpanFromContext(context.Background(), "root")
+		defer root.Finish()
+		// A root span's ID is its trace ID; a child's differs.
+		child, ctx := tracer.StartSpanFromContext(ctx, "child")
+		defer child.Finish()
+
+		line := logLine(t, func(l *Logger) { l.WithDDTrace(ctx).Info("traced") })
+
+		assert.Equal(t, json.Number(strconv.FormatUint(child.Context().TraceIDLower(), 10)), line["dd.trace_id"])
+		assert.Equal(t, json.Number(strconv.FormatUint(child.Context().SpanID(), 10)), line["dd.span_id"])
+	})
+
+	t.Run("adds nothing without a span", func(t *testing.T) {
+		line := logLine(t, func(l *Logger) { l.WithDDTrace(context.Background()).Info("untraced") })
+
+		assert.NotContains(t, line, "dd.trace_id")
+		assert.NotContains(t, line, "dd.span_id")
+	})
+}
+
+type recordingTransport struct {
+	mu      sync.Mutex
+	events  []*sentry.Event
+	flushes int
+}
+
+func (r *recordingTransport) Configure(sentry.ClientOptions) {}
+func (r *recordingTransport) Flush(time.Duration) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flushes++
+	return true
+}
+func (r *recordingTransport) FlushWithContext(context.Context) bool {
+	return r.Flush(0)
+}
+func (r *recordingTransport) Close() {}
+func (r *recordingTransport) SendEvent(e *sentry.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+}
+
+func (r *recordingTransport) sent() []*sentry.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.events
+}
+
+func captureSentryEvents(t *testing.T) *recordingTransport {
+	t.Helper()
+	transport := &recordingTransport{}
+	client, err := sentry.NewClient(sentry.ClientOptions{Transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sentry.CurrentHub()
+	previous := hub.Client()
+	hub.BindClient(client)
+	t.Cleanup(func() { hub.BindClient(previous) })
+	return transport
+}
+
+func TestSentryHookReportsToSentry(t *testing.T) {
+	logger := newLogger()
+	logger.configure(LoggingConfig{LogLevel: "DEBUG"}, true)
+	logger.Out = io.Discard
+
+	t.Run("errors become events with their fields", func(t *testing.T) {
+		transport := captureSentryEvents(t)
+		logger.WithError(&customError{msg: "boom"}).WithField("user_id", 42).Error("ctx")
+
+		events := transport.sent()
+		if assert.Len(t, events, 1) {
+			assert.Equal(t, "ctx: boom", events[0].Message)
+			assert.Equal(t, "*logging.customError", events[0].Exception[len(events[0].Exception)-1].Type)
+			assert.Equal(t, 42, events[0].Contexts["extra"]["user_id"])
+		}
+	})
+
+	t.Run("panics become events", func(t *testing.T) {
+		transport := captureSentryEvents(t)
+		assert.Panics(t, func() { logger.Panic("unrecoverable") })
+		assert.Len(t, transport.sent(), 1)
+	})
+
+	t.Run("warnings are not reported", func(t *testing.T) {
+		transport := captureSentryEvents(t)
+		logger.Warn("careful")
+		assert.Empty(t, transport.sent())
+	})
+}
+
+func TestEntryCreatedBeforeInitGetsConfiguration(t *testing.T) {
+	var buf bytes.Buffer
+	logger := newLogger()
+	logger.Out = &buf
+	entry := logger.NewEntry()
+
+	logger.configure(LoggingConfig{LogLevel: "DEBUG"}, true)
+	transport := captureSentryEvents(t)
+	entry.Debug("debug after configure")
+	entry.Error("error after configure")
+
+	assert.Contains(t, buf.String(), "debug after configure")
+	assert.Len(t, transport.sent(), 1)
+}
+
+func TestInitReturnsSentryFlush(t *testing.T) {
+	transport := captureSentryEvents(t)
+	flush := Init(LoggingConfig{})
+	flush()
+
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	assert.Equal(t, 1, transport.flushes)
 }
